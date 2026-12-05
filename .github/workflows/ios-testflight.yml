@@ -1,0 +1,101 @@
+name: iOS TestFlight (public runner)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: source
+    env:
+      APP_STORE_CONNECT_ISSUER_ID: ${{ vars.APP_STORE_CONNECT_ISSUER_ID }}
+      APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ vars.APP_STORE_CONNECT_KEY_IDENTIFIER }}
+      APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+      CERTIFICATE_PRIVATE_KEY: ${{ secrets.CERTIFICATE_PRIVATE_KEY }}
+      APP_STORE_APPLE_ID: ${{ vars.APP_STORE_APPLE_ID }}
+
+    steps:
+      - name: Checkout private source
+        uses: actions/checkout@v4
+        with:
+          repository: zo3mk/noqati-build19
+          ref: main
+          token: ${{ secrets.SOURCE_TOKEN }}
+          path: source
+          persist-credentials: false
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.6'
+
+      - name: Install Codemagic CLI tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cm-tools"
+          "$RUNNER_TEMP/cm-tools/bin/pip" install codemagic-cli-tools
+          echo "$RUNNER_TEMP/cm-tools/bin" >> "$GITHUB_PATH"
+
+      - name: Configure Swift Package Manager
+        run: flutter config --enable-swift-package-manager
+
+      - name: Get packages
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze
+
+      - name: Unit tests
+        run: flutter test
+
+      - name: Initialize keychain
+        run: keychain initialize
+
+      - name: Fetch signing files
+        run: |
+          BUNDLE_ID="$(xcode-project detect-bundle-id)"
+          echo "Bundle ID: $BUNDLE_ID"
+          for attempt in 1 2 3; do
+            if app-store-connect fetch-signing-files "$BUNDLE_ID" \
+              --type IOS_APP_STORE \
+              --create; then
+              exit 0
+            fi
+            echo "::warning::fetch-signing-files failed (attempt $attempt of 3)"
+            sleep 45
+          done
+          echo "::error::Could not fetch signing files after 3 attempts"
+          exit 1
+
+      - name: Add certificates to keychain
+        run: keychain add-certificates
+
+      - name: Set up code signing
+        run: xcode-project use-profiles
+
+      - name: Increment build number
+        run: |
+          BUILD_NUMBER=$(($(app-store-connect get-latest-testflight-build-number "$APP_STORE_APPLE_ID") + 1))
+          echo "BUILD_NUMBER=$BUILD_NUMBER" >> "$GITHUB_ENV"
+          cd ios
+          agvtool new-version -all "$BUILD_NUMBER"
+
+      - name: Build IPA
+        run: |
+          flutter build ipa --release \
+            --build-number="$BUILD_NUMBER" \
+            --export-options-plist="$HOME/export_options.plist"
+
+      - name: Upload to App Store Connect
+        run: |
+          IPA=$(find build/ios/ipa -name '*.ipa' -print -quit)
+          test -n "$IPA"
+          app-store-connect publish \
+            --path "$IPA" \
+            --beta-group "Internal Testing" \
+            --max-build-processing-wait 30
