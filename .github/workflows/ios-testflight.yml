@@ -19,6 +19,7 @@ jobs:
       APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
       CERTIFICATE_PRIVATE_KEY: ${{ secrets.CERTIFICATE_PRIVATE_KEY }}
       APP_STORE_APPLE_ID: ${{ vars.APP_STORE_APPLE_ID }}
+      GOOGLE_MAPS_API_KEY: ${{ secrets.GOOGLE_MAPS_API_KEY }}
 
     steps:
       - name: Checkout private source
@@ -52,6 +53,15 @@ jobs:
 
       - name: Unit tests
         run: flutter test
+
+      - name: Inject Google Maps iOS key
+        run: |
+          if [ -z "$GOOGLE_MAPS_API_KEY" ]; then
+            echo "::error::GOOGLE_MAPS_API_KEY is not configured"
+            exit 1
+          fi
+          /usr/libexec/PlistBuddy -c "Set :GMSApiKey $GOOGLE_MAPS_API_KEY" ios/Runner/Info.plist
+          test "$(/usr/libexec/PlistBuddy -c 'Print :GMSApiKey' ios/Runner/Info.plist)" = "$GOOGLE_MAPS_API_KEY"
 
       - name: Initialize keychain
         run: keychain initialize
@@ -89,7 +99,8 @@ jobs:
         run: |
           flutter build ipa --release \
             --build-number="$BUILD_NUMBER" \
-            --export-options-plist="$HOME/export_options.plist"
+            --export-options-plist="$HOME/export_options.plist" \
+            --dart-define=GOOGLE_MAPS_API_KEY="$GOOGLE_MAPS_API_KEY"
 
       - name: Upload to App Store Connect
         run: |
